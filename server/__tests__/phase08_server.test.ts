@@ -28,12 +28,17 @@ function createMockRes() {
     (res.headers as Record<string, unknown>)[k] = v;
   });
   res.getHeader = vi.fn((k: string) => (res.headers as Record<string, unknown>)[k]);
-  return res as unknown as VercelResponse & { statusCode: number; body: Record<string, unknown> };
+  return res as unknown as VercelResponse & {
+    statusCode: number;
+    body: Record<string, unknown>;
+    headers: Record<string, unknown>;
+  };
 }
 
 describe('Phase 08 Server: Custom auth, Admin PIN & Webhook security', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.restoreAllMocks();
     process.env.SESSION_SECRET = 'test_session_secret_at_least_32_chars_long';
     process.env.ADMIN_PIN = '1029';
     process.env.WEBHOOK_SECRET = 'test_webhook_secret_value';
@@ -193,6 +198,165 @@ describe('Phase 08 Server: Custom auth, Admin PIN & Webhook security', () => {
 
     await attachmentsHandler(req, res);
     expect(res.statusCode).toBe(403);
+  });
+
+  it('succeeds on valid ADMIN_PIN, creates admin session in app_sessions, and sets HttpOnly Secure cookie', async () => {
+    vi.resetModules();
+    const insertMock = vi.fn().mockResolvedValue({ error: null });
+    const deleteEqMock = vi.fn().mockResolvedValue({ error: null });
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+      from: vi.fn((table: string) => {
+        if (table === 'app_sessions') {
+          return { insert: insertMock };
+        }
+        if (table === 'auth_rate_limits') {
+          return { delete: vi.fn(() => ({ eq: deleteEqMock })) };
+        }
+        return {};
+      }),
+    } as never);
+
+    const { default: adminAuthHandler } = await import('../../api/admin/auth');
+    const req = {
+      method: 'POST',
+      headers: { 'x-forwarded-proto': 'https' },
+      query: { action: 'login' },
+      body: { pin: '1029' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await adminAuthHandler(req, res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ authenticated: true });
+    expect(insertMock).toHaveBeenCalledWith(
+      expect.objectContaining({ user_id: null, session_type: 'admin' })
+    );
+    expect(String((res.headers as Record<string, unknown>)['Set-Cookie'])).toContain(
+      'loopchat_admin_session='
+    );
+    expect(String((res.headers as Record<string, unknown>)['Set-Cookie'])).toContain('HttpOnly');
+    expect(String((res.headers as Record<string, unknown>)['Set-Cookie'])).toContain('Secure');
+  });
+
+  it('locks out admin PIN login with 429 when rate limit is exceeded', async () => {
+    vi.resetModules();
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: false, error: null }),
+    } as never);
+
+    const { default: adminAuthHandler } = await import('../../api/admin/auth');
+    const req = {
+      method: 'POST',
+      headers: {},
+      query: { action: 'login' },
+      body: { pin: '1029' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await adminAuthHandler(req, res);
+    expect(res.statusCode).toBe(429);
+  });
+
+  it('validates admin session cookie via requireAdminSession and accepts it in /api/admin/manage', async () => {
+    vi.resetModules();
+    const futureIso = new Date(Date.now() + 60_000).toISOString();
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      from: vi.fn((table: string) => {
+        if (table === 'app_sessions') {
+          return {
+            select: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                eq: vi.fn(() => ({
+                  is: vi.fn(() => ({
+                    maybeSingle: vi.fn().mockResolvedValue({
+                      data: { id: 'sess-1', expires_at: futureIso, revoked_at: null },
+                      error: null,
+                    }),
+                  })),
+                })),
+              })),
+            })),
+          };
+        }
+        if (table === 'profiles') {
+          return {
+            select: vi.fn(() => ({
+              order: vi.fn(() => ({
+                limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+              })),
+            })),
+          };
+        }
+        return {};
+      }),
+    } as never);
+
+    const { default: manageHandler } = await import('../../api/admin/manage');
+    const req = {
+      method: 'GET',
+      headers: { cookie: 'loopchat_admin_session=valid_raw_token' },
+      query: { resource: 'users' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await manageHandler(req, res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ users: [] });
+  });
+
+  it('trims trailing whitespace/newlines on ADMIN_PIN and handles raw JSON string bodies', async () => {
+    vi.resetModules();
+    process.env.ADMIN_PIN = ' 1029\r\n';
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+      from: vi.fn((table: string) => {
+        if (table === 'app_sessions') {
+          return { insert: vi.fn().mockResolvedValue({ error: null }) };
+        }
+        if (table === 'auth_rate_limits') {
+          return { delete: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })) };
+        }
+        return {};
+      }),
+    } as never);
+
+    const { default: adminAuthHandler } = await import('../../api/admin/auth.js');
+    const req = {
+      method: 'POST',
+      headers: {},
+      query: { action: 'login' },
+      body: JSON.stringify({ pin: '1029' }),
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await adminAuthHandler(req, res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ authenticated: true });
+  });
+
+  it('rejects malformed raw JSON request bodies with 401', async () => {
+    vi.resetModules();
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+    } as never);
+
+    const { default: adminAuthHandler } = await import('../../api/admin/auth.js');
+    const req = {
+      method: 'POST',
+      headers: {},
+      query: { action: 'login' },
+      body: '{malformed-json',
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await adminAuthHandler(req, res);
+    expect(res.statusCode).toBe(401);
   });
 });
 

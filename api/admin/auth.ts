@@ -28,14 +28,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const action = typeof req.query.action === 'string' ? req.query.action : req.body?.action;
+  const rawBody = req.body;
+  let body: Record<string, unknown> = {};
+  if (typeof rawBody === 'string') {
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (parsed && typeof parsed === 'object') body = parsed as Record<string, unknown>;
+    } catch {
+      body = {};
+    }
+  } else if (rawBody && typeof rawBody === 'object') {
+    body = rawBody as Record<string, unknown>;
+  }
+
+  const action = typeof req.query.action === 'string' ? req.query.action : body.action;
 
   if (action === 'logout') {
     await revokeAppSession(req, res, 'admin');
     return res.status(200).json({ ok: true });
   }
 
-  const expectedPin = process.env.ADMIN_PIN;
+  const expectedPin = process.env.ADMIN_PIN?.trim();
   if (!expectedPin) {
     return res.status(500).json({ error: 'Admin PIN is not configured on the server.' });
   }
@@ -49,7 +62,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
   }
 
-  const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+  const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
   if (!/^\d{4}$/.test(pin) || !constantTimeEquals(pin, expectedPin)) {
     return res.status(401).json({ error: 'Invalid administrator PIN.' });
   }
