@@ -5,6 +5,7 @@ import {
   constantTimeEquals,
   createAppSession,
   getClientIp,
+  parseJsonBody,
   requireAdminSession,
   revokeAppSession,
   verifySameOrigin,
@@ -19,7 +20,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     try {
       const authenticated = await requireAdminSession(req);
       return res.status(authenticated ? 200 : 401).json({ authenticated });
-    } catch {
+    } catch (err) {
+      console.error('[api/admin/auth GET] error:', err instanceof Error ? err.message : 'unknown');
       return res.status(500).json({ error: 'Unable to validate admin session.' });
     }
   }
@@ -28,19 +30,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const rawBody = req.body;
-  let body: Record<string, unknown> = {};
-  if (typeof rawBody === 'string') {
-    try {
-      const parsed = JSON.parse(rawBody);
-      if (parsed && typeof parsed === 'object') body = parsed as Record<string, unknown>;
-    } catch {
-      body = {};
-    }
-  } else if (rawBody && typeof rawBody === 'object') {
-    body = rawBody as Record<string, unknown>;
-  }
-
+  const body = parseJsonBody(req);
   const action = typeof req.query.action === 'string' ? req.query.action : body.action;
 
   if (action === 'logout') {
@@ -50,6 +40,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const expectedPin = process.env.ADMIN_PIN?.trim();
   if (!expectedPin) {
+    console.error('[api/admin/auth] ADMIN_PIN env var is missing.');
     return res.status(500).json({ error: 'Admin PIN is not configured on the server.' });
   }
 
@@ -68,7 +59,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   await clearRateLimit(rlKey);
-  await createAppSession(req, res, { userId: null, sessionType: 'admin' });
+
+  try {
+    await createAppSession(req, res, { userId: null, sessionType: 'admin' });
+  } catch (err) {
+    console.error('[api/admin/auth] session creation failed:', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ error: 'Unable to create admin session.' });
+  }
+
   return res.status(200).json({ authenticated: true });
 }
-

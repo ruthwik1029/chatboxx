@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { requireAdminSession, verifySameOrigin } from '../../server/auth.js';
+import { parseJsonBody, requireAdminSession, verifySameOrigin } from '../../server/auth.js';
 import { getSupabaseAdmin } from '../../server/supabaseAdmin.js';
 
 const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
@@ -9,13 +9,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(403).json({ error: 'Forbidden: cross-origin request blocked.' });
   }
 
-  const admin = getSupabaseAdmin();
+  let admin;
+  try {
+    admin = getSupabaseAdmin();
+  } catch (err) {
+    console.error('[api/admin/manage] supabaseAdmin init failed:', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ error: 'Server configuration error.' });
+  }
+
   const resource = typeof req.query.resource === 'string' ? req.query.resource : '';
 
   // Public branding read (needed on login/register screens)
   if (req.method === 'GET' && resource === 'settings') {
     const { data, error } = await admin.from('app_settings').select('*').eq('id', 1).maybeSingle();
-    if (error) return res.status(500).json({ error: 'Unable to load settings.' });
+    if (error) {
+      console.error('[api/admin/manage] settings read error:', error.code, error.message);
+      return res.status(500).json({ error: 'Unable to load settings.' });
+    }
     return res.status(200).json({ settings: data });
   }
 
@@ -30,11 +40,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const sevenDaysAgo = new Date(now.getTime() - 6 * 86_400_000);
     sevenDaysAgo.setUTCHours(0, 0, 0, 0);
 
-    const [{ data: profiles }, { count: convCount }, { count: msgCount }] = await Promise.all([
+    const [{ data: profiles, error: pErr }, { count: convCount }, { count: msgCount }] = await Promise.all([
       admin.from('profiles').select('id, created_at, deleted_at'),
       admin.from('conversations').select('id', { count: 'exact', head: true }),
       admin.from('messages').select('id', { count: 'exact', head: true }).is('deleted_at', null),
     ]);
+
+    if (pErr) {
+      console.error('[api/admin/manage] stats error:', pErr.code, pErr.message);
+      return res.status(500).json({ error: 'Unable to load statistics.' });
+    }
 
     const rows = profiles ?? [];
     const total_users = rows.length;
@@ -78,12 +93,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const { data, error } = await query;
-    if (error) return res.status(500).json({ error: 'Unable to load users.' });
+    if (error) {
+      console.error('[api/admin/manage] users error:', error.code, error.message);
+      return res.status(500).json({ error: 'Unable to load users.' });
+    }
     return res.status(200).json({ users: data ?? [] });
   }
 
   if (req.method === 'POST') {
-    const { targetUserId, suspend } = req.body ?? {};
+    const body = parseJsonBody(req);
+    const { targetUserId, suspend } = body;
     if (typeof targetUserId !== 'string' || typeof suspend !== 'boolean') {
       return res.status(400).json({ error: 'Invalid user status payload.' });
     }
@@ -93,7 +112,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .update({ deleted_at: suspend ? new Date().toISOString() : null })
       .eq('id', targetUserId);
 
-    if (error) return res.status(500).json({ error: 'Unable to update user status.' });
+    if (error) {
+      console.error('[api/admin/manage] suspend error:', error.code, error.message);
+      return res.status(500).json({ error: 'Unable to update user status.' });
+    }
 
     if (suspend) {
       await admin
@@ -107,7 +129,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (req.method === 'PUT') {
-    const patch = req.body ?? {};
+    const patch = parseJsonBody(req);
     const colorKeys = [
       'primary_color',
       'secondary_text_color',
@@ -119,7 +141,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     ];
 
     for (const k of colorKeys) {
-      if (typeof patch[k] === 'string' && !HEX_COLOR_REGEX.test(patch[k])) {
+      if (typeof patch[k] === 'string' && !HEX_COLOR_REGEX.test(patch[k] as string)) {
         return res.status(400).json({ error: `Invalid hex color for ${k}.` });
       }
     }
@@ -138,10 +160,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const { error } = await admin.from('app_settings').update(cleanPatch).eq('id', 1);
-    if (error) return res.status(500).json({ error: 'Unable to save settings.' });
+    if (error) {
+      console.error('[api/admin/manage] settings update error:', error.code, error.message);
+      return res.status(500).json({ error: 'Unable to save settings.' });
+    }
     return res.status(200).json({ ok: true });
   }
 
   return res.status(400).json({ error: 'Invalid admin request.' });
 }
-

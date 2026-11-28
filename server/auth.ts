@@ -78,11 +78,26 @@ export function verifySameOrigin(req: VercelRequest): boolean {
 }
 
 function getSessionSecret(): string {
-  const secret = process.env.SESSION_SECRET;
+  const secret = process.env.SESSION_SECRET?.trim();
   if (!secret || secret.length < 16) {
     throw new Error('Missing or weak server SESSION_SECRET');
   }
   return secret;
+}
+
+export function parseJsonBody(req: VercelRequest): Record<string, unknown> {
+  const raw = req.body;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  } else if (raw && typeof raw === 'object') {
+    return raw as Record<string, unknown>;
+  }
+  return {};
 }
 
 export function hashSessionToken(token: string): string {
@@ -164,6 +179,7 @@ export async function createAppSession(
   });
 
   if (error) {
+    console.error('[createAppSession] app_sessions insert error:', error.code, error.message);
     throw new Error('Unable to create session');
   }
 
@@ -296,9 +312,13 @@ export async function checkRateLimit(
       p_max_attempts: maxAttempts,
       p_window_minutes: windowMinutes,
     });
-    if (error) return false;
+    if (error) {
+      console.error('[checkRateLimit] RPC error:', error.code, error.message);
+      return false;
+    }
     return data === true;
-  } catch {
+  } catch (err) {
+    console.error('[checkRateLimit] unexpected error:', err instanceof Error ? err.message : 'unknown');
     return false;
   }
 }

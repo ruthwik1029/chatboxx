@@ -6,6 +6,7 @@ import {
   hashPassword,
   isValidUsername,
   normalizeUsername,
+  parseJsonBody,
   requireUserSession,
   revokeAppSession,
   verifyPassword,
@@ -23,7 +24,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const user = await requireUserSession(req);
       if (!user) return res.status(401).json({ user: null });
       return res.status(200).json({ user });
-    } catch {
+    } catch (err) {
+      console.error('[api/auth GET] session error:', err instanceof Error ? err.message : 'unknown');
       return res.status(500).json({ error: 'Unable to validate session.' });
     }
   }
@@ -32,19 +34,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const action = typeof req.query.action === 'string' ? req.query.action : req.body?.action;
+  const body = parseJsonBody(req);
+  const action = typeof req.query.action === 'string' ? req.query.action : body.action;
 
   if (action === 'logout') {
     await revokeAppSession(req, res, 'user');
     return res.status(200).json({ ok: true });
   }
 
+  let admin;
+  try {
+    admin = getSupabaseAdmin();
+  } catch (err) {
+    console.error('[api/auth] supabaseAdmin init failed:', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ error: 'Server configuration error.' });
+  }
+
   const ip = getClientIp(req);
-  const admin = getSupabaseAdmin();
 
   if (action === 'register') {
-    const cleanUser = normalizeUsername(req.body?.username);
-    const password = req.body?.password;
+    const cleanUser = normalizeUsername(body.username);
+    const password = body.password;
 
     if (!isValidUsername(cleanUser)) {
       return res.status(400).json({
@@ -60,11 +70,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(429).json({ error: 'Too many registration attempts. Please try again later.' });
     }
 
-    const { data: existing } = await admin
+    const { data: existing, error: existingErr } = await admin
       .from('profiles')
       .select('id')
       .eq('user_id_lower', cleanUser.toLowerCase())
       .maybeSingle();
+
+    if (existingErr) {
+      console.error('[api/auth register] lookup error:', existingErr.code, existingErr.message);
+      return res.status(500).json({ error: 'Unable to create account.' });
+    }
 
     if (existing) {
       return res.status(409).json({ error: 'This username is already taken.' });
@@ -83,16 +98,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .single();
 
     if (createErr || !created) {
+      console.error('[api/auth register] insert error:', createErr?.code, createErr?.message, createErr?.details);
       return res.status(500).json({ error: 'Unable to create account.' });
     }
 
-    await createAppSession(req, res, { userId: created.id, sessionType: 'user' });
+    try {
+      await createAppSession(req, res, { userId: created.id, sessionType: 'user' });
+    } catch (err) {
+      console.error('[api/auth register] session error:', err instanceof Error ? err.message : 'unknown');
+      return res.status(500).json({ error: 'Account created, but session initialization failed.' });
+    }
+
     return res.status(201).json({ user: created });
   }
 
   if (action === 'login') {
-    const cleanUser = normalizeUsername(req.body?.username).toLowerCase();
-    const password = req.body?.password;
+    const cleanUser = normalizeUsername(body.username).toLowerCase();
+    const password = body.password;
     const genericErr = 'Invalid username or password.';
 
     if (!cleanUser || typeof password !== 'string' || !password) {
@@ -104,11 +126,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(429).json({ error: 'Too many login attempts. Please try again later.' });
     }
 
-    const { data: profile } = await admin
+    const { data: profile, error: profileErr } = await admin
       .from('profiles')
       .select('id, user_id, role, preferred_theme, display_name, avatar_url, password_hash, deleted_at, created_at')
       .eq('user_id_lower', cleanUser)
       .maybeSingle();
+
+    if (profileErr) {
+      console.error('[api/auth login] lookup error:', profileErr.code, profileErr.message);
+      return res.status(500).json({ error: 'Unable to sign in right now.' });
+    }
 
     if (!profile || profile.deleted_at || !profile.password_hash) {
       return res.status(401).json({ error: genericErr });
@@ -119,7 +146,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(401).json({ error: genericErr });
     }
 
-    await createAppSession(req, res, { userId: profile.id, sessionType: 'user' });
+    try {
+      await createAppSession(req, res, { userId: profile.id, sessionType: 'user' });
+    } catch (err) {
+      console.error('[api/auth login] session error:', err instanceof Error ? err.message : 'unknown');
+      return res.status(500).json({ error: 'Unable to establish session.' });
+    }
+
     return res.status(200).json({
       user: {
         id: profile.id,

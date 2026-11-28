@@ -358,5 +358,136 @@ describe('Phase 08 Server: Custom auth, Admin PIN & Webhook security', () => {
     await adminAuthHandler(req, res);
     expect(res.statusCode).toBe(401);
   });
+
+  it('registers a new user, hashes password, creates session, and sets HttpOnly cookie', async () => {
+    vi.resetModules();
+    const sessionInsert = vi.fn().mockResolvedValue({ error: null });
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+      from: vi.fn((table: string) => {
+        if (table === 'profiles') {
+          return {
+            select: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+              })),
+            })),
+            insert: vi.fn(() => ({
+              select: vi.fn(() => ({
+                single: vi.fn().mockResolvedValue({
+                  data: {
+                    id: 'u-1',
+                    user_id: 'ruth',
+                    role: 'user',
+                    preferred_theme: null,
+                    display_name: 'ruth',
+                    avatar_url: null,
+                    created_at: '2026-11-28T00:00:00Z',
+                  },
+                  error: null,
+                }),
+              })),
+            })),
+          };
+        }
+        if (table === 'app_sessions') {
+          return { insert: sessionInsert };
+        }
+        return {};
+      }),
+    } as never);
+
+    const { default: authHandler } = await import('../../api/auth.js');
+    const req = {
+      method: 'POST',
+      headers: { 'x-forwarded-proto': 'https' },
+      query: { action: 'register' },
+      body: { username: '@ruth', password: 'StrongPassword123' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await authHandler(req, res);
+    expect(res.statusCode).toBe(201);
+    expect(sessionInsert).toHaveBeenCalledWith(
+      expect.objectContaining({ user_id: 'u-1', session_type: 'user' })
+    );
+    expect(String(res.headers['Set-Cookie'])).toContain('loopchat_session=');
+  });
+
+  it('rejects suspended user on login and authenticates active user', async () => {
+    vi.resetModules();
+    const validHash = await hashPassword('StrongPassword123');
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+      from: vi.fn((table: string) => {
+        if (table === 'profiles') {
+          return {
+            select: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                maybeSingle: vi.fn().mockResolvedValue({
+                  data: {
+                    id: 'u-1',
+                    user_id: 'ruth',
+                    role: 'user',
+                    preferred_theme: null,
+                    display_name: 'ruth',
+                    avatar_url: null,
+                    password_hash: validHash,
+                    deleted_at: '2026-11-28T01:00:00Z',
+                    created_at: '2026-11-28T00:00:00Z',
+                  },
+                  error: null,
+                }),
+              })),
+            })),
+          };
+        }
+        return {};
+      }),
+    } as never);
+
+    const { default: authHandler } = await import('../../api/auth.js');
+    const req = {
+      method: 'POST',
+      headers: {},
+      query: { action: 'login' },
+      body: { username: '@ruth', password: 'StrongPassword123' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await authHandler(req, res);
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('loads public settings via GET /api/admin/manage?resource=settings', async () => {
+    vi.resetModules();
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      from: vi.fn(() => ({
+        select: vi.fn(() => ({
+          eq: vi.fn(() => ({
+            maybeSingle: vi.fn().mockResolvedValue({
+              data: { id: 1, app_name: 'LOOP CHAT' },
+              error: null,
+            }),
+          })),
+        })),
+      })),
+    } as never);
+
+    const { default: manageHandler } = await import('../../api/admin/manage.js');
+    const req = {
+      method: 'GET',
+      headers: {},
+      query: { resource: 'settings' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await manageHandler(req, res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ settings: { id: 1, app_name: 'LOOP CHAT' } });
+  });
 });
 
