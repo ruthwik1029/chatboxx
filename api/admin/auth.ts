@@ -46,10 +46,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const ip = getClientIp(req);
   const rlKey = `admin_pin:${ip}`;
-  const allowed = await checkRateLimit(rlKey, 5, 15);
-  if (!allowed) {
+  const rlStatus = await checkRateLimit(rlKey, 5, 15);
+  if (rlStatus === 'rate_limited') {
     return res.status(429).json({
       error: 'Too many incorrect PIN attempts. Temporarily locked for 15 minutes.',
+    });
+  }
+  if (rlStatus === 'error') {
+    return res.status(500).json({
+      error: 'Authentication service temporarily unavailable.',
     });
   }
 

@@ -65,9 +65,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
     }
 
-    const allowed = await checkRateLimit(`register:${ip}`, 8, 60);
-    if (!allowed) {
+    const rlStatus = await checkRateLimit(`register:${ip}`, 8, 60);
+    if (rlStatus === 'rate_limited') {
       return res.status(429).json({ error: 'Too many registration attempts. Please try again later.' });
+    }
+    if (rlStatus === 'error') {
+      return res.status(500).json({ error: 'Authentication service temporarily unavailable.' });
     }
 
     const { data: existing, error: existingErr } = await admin
@@ -121,9 +124,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(401).json({ error: genericErr });
     }
 
-    const allowed = await checkRateLimit(`login:${ip}:${cleanUser}`, 10, 15);
-    if (!allowed) {
+    const rlStatus = await checkRateLimit(`login:${ip}:${cleanUser}`, 10, 15);
+    if (rlStatus === 'rate_limited') {
       return res.status(429).json({ error: 'Too many login attempts. Please try again later.' });
+    }
+    if (rlStatus === 'error') {
+      return res.status(500).json({ error: 'Authentication service temporarily unavailable.' });
     }
 
     const { data: profile, error: profileErr } = await admin

@@ -300,11 +300,14 @@ export async function requireAdminSession(req: VercelRequest): Promise<boolean> 
   }
 }
 
+export type RateLimitStatus = 'allowed' | 'rate_limited' | 'error';
+
 export async function checkRateLimit(
   key: string,
   maxAttempts: number,
   windowMinutes: number
-): Promise<boolean> {
+): Promise<RateLimitStatus> {
+  const scope = key.split(':')[0] || 'unknown';
   try {
     const admin = getSupabaseAdmin();
     const { data, error } = await admin.rpc('server_check_rate_limit', {
@@ -313,13 +316,19 @@ export async function checkRateLimit(
       p_window_minutes: windowMinutes,
     });
     if (error) {
-      console.error('[checkRateLimit] RPC error:', error.code, error.message);
-      return false;
+      const safeMsg = (error.message || '').slice(0, 120);
+      console.error(`[checkRateLimit] RPC failure scope=${scope} code=${error.code ?? 'none'} message=${safeMsg}`);
+      return 'error';
     }
-    return data === true;
+    if (data !== true) {
+      console.warn(`[checkRateLimit] Rate limit exceeded scope=${scope}`);
+      return 'rate_limited';
+    }
+    return 'allowed';
   } catch (err) {
-    console.error('[checkRateLimit] unexpected error:', err instanceof Error ? err.message : 'unknown');
-    return false;
+    const safeMsg = err instanceof Error ? err.message.slice(0, 120) : 'unknown';
+    console.error(`[checkRateLimit] unexpected failure scope=${scope} message=${safeMsg}`);
+    return 'error';
   }
 }
 

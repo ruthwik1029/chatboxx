@@ -159,7 +159,7 @@ describe('Phase 08 Server: Custom auth, Admin PIN & Webhook security', () => {
 
     expect(await requireUserSession(req)).toBeNull();
     expect(await requireAdminSession(req)).toBe(false);
-    expect(await checkRateLimit('login:1.2.3.4', 5, 15)).toBe(false);
+    expect(await checkRateLimit('login:1.2.3.4', 5, 15)).toBe('error');
   });
 
   it('blocks attachment upload into another user folder path', async () => {
@@ -488,6 +488,53 @@ describe('Phase 08 Server: Custom auth, Admin PIN & Webhook security', () => {
     await manageHandler(req, res);
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ settings: { id: 1, app_name: 'LOOP CHAT' } });
+  });
+
+  it('distinguishes RPC failure (500) from genuine rate-limit rejection (429) on register', async () => {
+    vi.resetModules();
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({
+        data: null,
+        error: { code: '42501', message: 'permission denied for function server_check_rate_limit' },
+      }),
+    } as never);
+
+    const { default: authHandler } = await import('../../api/auth.js');
+    const req = {
+      method: 'POST',
+      headers: {},
+      query: { action: 'register' },
+      body: { username: '@ruth', password: 'StrongPassword123' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await authHandler(req, res);
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toEqual({ error: 'Authentication service temporarily unavailable.' });
+  });
+
+  it('returns 429 on genuine rate-limit rejection during registration', async () => {
+    vi.resetModules();
+    const supaMod = await import('../supabaseAdmin.js');
+    vi.spyOn(supaMod, 'getSupabaseAdmin').mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: false, error: null }),
+    } as never);
+
+    const { default: authHandler } = await import('../../api/auth.js');
+    const req = {
+      method: 'POST',
+      headers: {},
+      query: { action: 'register' },
+      body: { username: '@ruth', password: 'StrongPassword123' },
+    } as unknown as VercelRequest;
+    const res = createMockRes();
+
+    await authHandler(req, res);
+    expect(res.statusCode).toBe(429);
+    expect(res.body).toEqual({
+      error: 'Too many registration attempts. Please try again later.',
+    });
   });
 });
 
