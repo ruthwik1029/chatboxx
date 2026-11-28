@@ -10,8 +10,8 @@ import {
   revokeAppSession,
   verifyPassword,
   verifySameOrigin,
-} from '../server/auth';
-import { getSupabaseAdmin } from '../server/supabaseAdmin';
+} from '../server/auth.js';
+import { getSupabaseAdmin } from '../server/supabaseAdmin.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!verifySameOrigin(req)) {

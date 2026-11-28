@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { requireUserSession, verifySameOrigin } from '../server/auth';
-import { getSupabaseAdmin } from '../server/supabaseAdmin';
+import { requireUserSession, verifySameOrigin } from '../server/auth.js';
+import { getSupabaseAdmin } from '../server/supabaseAdmin.js';
 
 async function verifyParticipant(conversationId: string, userId: string): Promise<boolean> {
   const admin = getSupabaseAdmin();

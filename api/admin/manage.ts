@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { requireAdminSession, verifySameOrigin } from '../../server/auth';
-import { getSupabaseAdmin } from '../../server/supabaseAdmin';
+import { requireAdminSession, verifySameOrigin } from '../../server/auth.js';
+import { getSupabaseAdmin } from '../../server/supabaseAdmin.js';
 
 const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
 

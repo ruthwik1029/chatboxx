@@ -8,7 +8,7 @@ import {
   requireAdminSession,
   revokeAppSession,
   verifySameOrigin,
-} from '../../server/auth';
+} from '../../server/auth.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!verifySameOrigin(req)) {

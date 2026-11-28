@@ -1,7 +1,7 @@
 import webpush from 'web-push';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { constantTimeEquals } from '../../server/auth';
-import { getSupabaseAdmin } from '../../server/supabaseAdmin';
+import { constantTimeEquals } from '../../server/auth.js';
+import { getSupabaseAdmin } from '../../server/supabaseAdmin.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
