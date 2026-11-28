@@ -1,0 +1,9 @@
+{
+  "name": "LOOP CHAT",
+  "short_name": "LOOP CHAT",
+  "start_url": "/chat",
+  "display": "standalone",
+  "background_color": "#050505",
+  "theme_color": "#050505"
+}
+
